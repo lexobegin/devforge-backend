@@ -276,6 +276,12 @@ class RelacionUML(BaseModel):  # embebido
 
     rol_destino: Optional[str] = None
 
+    # Clase de asociación (tabla intermedia de la M:N, UML 2.5.1 §11.5):
+    # id uuid de la ClaseUML embebida que materializa la relación
+    # (ej. Alumno — Curso con Inscripcion). Se dibuja unida a la
+    # asociación con línea discontinua (notación Association Class).
+    clase_asociacion_id: Optional[str] = None
+
     def __repr__(self) -> str:
         return (
             f"<RelacionUML id={self.id} tipo={self.tipo_relacion!r} "

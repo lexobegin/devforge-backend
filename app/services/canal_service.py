@@ -63,6 +63,8 @@ Decisiones de diseño:
 
 from typing import List, Optional, Sequence
 
+import logging
+
 from beanie import PydanticObjectId
 
 from app.core.exceptions import ForbiddenError, NotFoundError
@@ -88,10 +90,19 @@ from app.schemas.canal_schema import (
     TranscripcionVozResponse,
 )
 from app.services.gestor_contexto_service import GestorContextoService
+from app.websocket.connection_manager import manager
+from app.websocket.events import build_message
+
+logger = logging.getLogger("devforge.canal")
 
 # Tope de lectura para armar el chat general en memoria (misma razón que
 # LIMITE_LECTURA_GENERAL del gestor: el repo no filtra id_diagrama=None).
 LIMITE_CHAT_GENERAL = 200
+
+# Identidad pública del Agente Dev en el canal grupal (CU16, v2): los
+# mensajes ASISTENTE se muestran con este nombre (el id_usuario sigue
+# siendo el del turno, pero el rol ASISTENTE manda en la UI).
+NOMBRE_AGENTE_DEV = "Agente Dev"
 
 
 # ======================================================================
@@ -208,6 +219,14 @@ class CanalService:
             rol="ASISTENTE",
             modelo=resultado.modelo,
         )
+        # Canal grupal (CU16, v2): la respuesta de la guía también se ve
+        # en vivo si la pregunta se hizo con un diagrama abierto.
+        if datos.id_diagrama is not None:
+            await _difundir_mensaje_canal(
+                id_diagrama=datos.id_diagrama,
+                mensaje=mensaje_asistente,
+                autor="Asistente Guía",
+            )
         return RespuestaGuiaResponse(
             id_mensaje=mensaje_asistente.id,
             texto_respuesta=resultado.texto_respuesta,
@@ -326,6 +345,14 @@ class CanalService:
             rol="ASISTENTE",
             modelo=resultado.modelo,
         )
+        # 5. CANAL GRUPAL (CU16, v2): la respuesta del Agente Dev se
+        #    difunde por WS a TODOS los participantes del diagrama (el
+        #    autor ya la recibe por REST y la deduplica por id).
+        await _difundir_mensaje_canal(
+            id_diagrama=datos.id_diagrama,
+            mensaje=mensaje_asistente,
+            autor=NOMBRE_AGENTE_DEV,
+        )
         return RespuestaIA(
             id_mensaje=mensaje_asistente.id,
             texto_respuesta=resultado.texto_respuesta,
@@ -432,3 +459,45 @@ class CanalService:
             modelo=modelo,
         )
         return await self.mensajes.create(mensaje)
+
+
+# ======================================================================
+# Difusión WS del canal grupal (CU16, v2)
+# ======================================================================
+async def _difundir_mensaje_canal(
+    *,
+    id_diagrama: PydanticObjectId,
+    mensaje: MensajeChat,
+    autor: str,
+) -> None:
+    """
+    Difunde un mensaje ASISTENTE ya persistido a la sala WS del diagrama
+    (evento chat_message_created, SIN sender: así lo recibe también el
+    autor del turno, que lo deduplica por id en el cliente). Si la
+    difusión falla NO rompe el turno del chat — el resto de participantes
+    verá la respuesta al recargar el historial.
+    """
+    try:
+        await manager.broadcast(
+            str(id_diagrama),
+            build_message(
+                "chat_message_created",
+                {
+                    "id": str(mensaje.id),
+                    "rol": mensaje.rol,
+                    "contenido": mensaje.contenido,
+                    "origen": mensaje.origen,
+                    "modelo": mensaje.modelo,
+                    "autor": autor,
+                    "id_usuario": str(mensaje.id_usuario),
+                    "created_at": mensaje.created_at.isoformat()
+                    if mensaje.created_at
+                    else None,
+                },
+            ),
+        )
+    except Exception:  # pragma: no cover — nunca romper el turno por WS
+        logger.warning(
+            "No se pudo difundir el mensaje del canal para el diagrama %s",
+            id_diagrama,
+        )

@@ -26,6 +26,12 @@ Cambios respecto al Ciclo 1:
 - La generación de proyectos generados y las descargas XMI se sirven desde
   los propios routers (FileResponse sobre GENERATED_PROJECTS_DIR / EXPORT_DIR):
   NO hace falta StaticFiles en main.
+
+Cambios v3:
+- Se registra el manejador de IAIndisponibleError (app/ia/manejadores_ia.py):
+  los endpoints de IA responden 503 con un mensaje claro en "detalle" en
+  lugar del 500 genérico con traceback. Además se avisa en el arranque si
+  la IA quedó sin respaldos configurados.
 """
 
 import logging
@@ -103,6 +109,14 @@ app.add_middleware(
 # Manejadores de errores personalizados
 # ----------------------------------------------------------------------
 register_exception_handlers(app)
+
+
+# ----------------------------------------------------------------------
+# v3: Manejador de IA (IAIndisponibleError → 503 con mensaje claro)
+# ----------------------------------------------------------------------
+from app.ia.manejadores_ia import registrar_manejadores_ia  # noqa: E402
+
+registrar_manejadores_ia(app)
 
 
 # ----------------------------------------------------------------------
@@ -243,3 +257,9 @@ async def root():
 async def health():
     """Health-check simple para Nginx / balanceadores / monitoreo."""
     return {"status": "ok", "env": settings.APP_ENV}
+
+from app.ia.whisper_ia import router as router_whisper
+from app.ia.vision_ia import router as router_vision
+
+app.include_router(router_whisper, prefix="/api/v1")
+app.include_router(router_vision, prefix="/api/v1")

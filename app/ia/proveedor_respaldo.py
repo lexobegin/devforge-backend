@@ -26,6 +26,12 @@ está caído o sin cargar, siguiendo `settings.IA_CADENA_RESPALDO`:
 
 Ambos comparten el contrato de la ABC (mismos errores, misma respuesta
 uniforme) y usan el timeout general IA_TIMEOUT_SECONDS.
+
+Cambios v3:
+- _RespaldoBase.esta_configurado(): expone públicamente (y SIN llamadas
+  de red) si el respaldo tiene sus credenciales completas; el orquestador
+  lo usa para omitir los respaldos sin clave en vez de intentarlos y
+  conmutar por error de configuración.
 """
 
 from typing import Any, Dict, List, Optional
@@ -55,6 +61,14 @@ class _RespaldoBase(LlmProvider):
     # Cada subclase describe qué variable de configuración le falta
     def _falta_configuracion(self) -> Optional[str]:
         raise NotImplementedError
+
+    def esta_configurado(self) -> bool:
+        """v3: True si el respaldo tiene sus credenciales completas.
+
+        Lectura de configuración pura (sin red): permite al orquestador
+        omitir el respaldo sin intentar la llamada.
+        """
+        return self._falta_configuracion() is None
 
     def _si_no_configurado(self) -> None:
         """Lanza la conmutación cuando al respaldo le faltan credenciales."""

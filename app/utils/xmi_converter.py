@@ -235,8 +235,18 @@ def _diagrama_a_xmi_devforge(diagrama: Any) -> str:
         _clase_a_xml(model, clase)
     for interfaz in getattr(diagrama, "interfaces", []) or []:
         _interfaz_a_xml(model, interfaz)
+
+    # Mapa id→nombre para la clase de asociación (viaja por nombre en el
+    # atributo associationClass — round-trip DevForge, v2).
+    nombres_clases = {
+        c.id: c.nombre for c in (getattr(diagrama, "clases", []) or [])
+    }
     for relacion in getattr(diagrama, "relaciones", []) or []:
-        _relacion_a_xml(model, relacion)
+        _relacion_a_xml(
+            model,
+            relacion,
+            nombres_clases.get(getattr(relacion, "clase_asociacion_id", None)),
+        )
 
     _indent(root)
     return ET.tostring(root, encoding="unicode", xml_declaration=False)
@@ -331,7 +341,11 @@ def _interfaz_a_xml(parent: ET.Element, interfaz: Any) -> None:
         )
 
 
-def _relacion_a_xml(parent: ET.Element, relacion: Any) -> None:
+def _relacion_a_xml(
+    parent: ET.Element,
+    relacion: Any,
+    nombre_clase_asociacion: Optional[str] = None,
+) -> None:
     """Genera el elemento de relación DevForge (tag según el tipo)."""
     tag = _TIPO_A_TAG.get(relacion.tipo_relacion, "Association")
     atrs = {
@@ -350,6 +364,9 @@ def _relacion_a_xml(parent: ET.Element, relacion: Any) -> None:
         atrs["sourceRole"] = relacion.rol_origen
     if getattr(relacion, "rol_destino", None):
         atrs["targetRole"] = relacion.rol_destino
+    # Clase de asociación (round-trip DevForge, v2): viaja por NOMBRE.
+    if nombre_clase_asociacion:
+        atrs["associationClass"] = nombre_clase_asociacion
 
     ET.SubElement(parent, tag, attrib=atrs)
 
@@ -537,10 +554,11 @@ def _parsear_enterprise_architect(root: ET.Element) -> dict[str, Any]:
             interfaces.append(interfaz)
 
     # Paso 4: recolectar relaciones (Association, Generalization, etc.).
-    # Las Association Classes de EA son clases cuyo xmi.id aparece en el
-    # TaggedValue "associationclass" de una Association: NO se tratan
-    # como tablas sueltas; la relación M:N se reemplaza por DOS
-    # relaciones 1:N intermediadas por la clase intermedia.
+    # Las Association Classes de EA (fix v2, igual que el Ciclo 1): la
+    # Association con taggedValue "associationclass" produce UNA relación
+    # entre las dos clases reales con `clase_asociacion` = la clase
+    # intermedia (notación UML 2.5.1 §11.5), NO dos relaciones
+    # intermediadas (eso degradaba la M:N del modelo).
     relaciones: list[dict[str, Any]] = []
 
     for el in root.iter():
@@ -598,14 +616,17 @@ def _parsear_association_con_clase_ea(
     association_class_id: str,
 ) -> list[dict[str, Any]]:
     """
-    Convierte una Association con AssociationClass de EA en DOS relaciones
-    en el formato neutral de DevForge:
+    Convierte una Association con AssociationClass de EA en UNA relación
+    del formato neutral de DevForge (fix v2, igual que el Ciclo 1):
 
-      - Origen (alumno) → AssociationClass (inscripcion)
-      - AssociationClass (inscripcion) → Destino (curso)
+      Origen (alumno) —1..*—1..*— Destino (curso)
+        con clase_asociacion = "Inscripcion"
 
-    Esto refleja la conversión UML → relacional: la clase intermedia
-    materializa la relación M:N.
+    La clase intermedia se importa además como clase normal (con sus
+    atributos) y el lienzo la une a la asociación con línea discontinua
+    (UML 2.5.1 §11.5). Las multiplicidades son las de la asociación
+    principal (las reales de la M:N), NO las inventadas de un
+    intermediado 1:N.
     """
     ends: list[ET.Element] = []
     for child in el:
@@ -628,34 +649,28 @@ def _parsear_association_con_clase_ea(
     if not (origen_nombre and destino_nombre and intermedia_nombre):
         return []
 
+    # Si el extremo apunta a la propia clase intermedia (EA a veces
+    # conecta la AssociationClass con una Association extra), no
+    # duplicar: la association real es la que une origen/destino.
+    if intermedia_nombre in (origen_nombre, destino_nombre):
+        return []
+
     mult_origen = _validar_multiplicidad_segura(ends[0].attrib.get("multiplicity"))
     mult_destino = _validar_multiplicidad_segura(ends[1].attrib.get("multiplicity"))
 
-    # Relación 1: origen → intermedia
-    rel1 = {
+    rel = {
         "origen": origen_nombre,
-        "destino": intermedia_nombre,
-        "tipo": "ASOCIACION",
-        "multiplicidad_origen": "1",
-        "multiplicidad_destino": mult_origen or "1..*",
-        "nombre_asociacion": None,
-        "rol_origen": None,
-        "rol_destino": None,
-    }
-
-    # Relación 2: intermedia → destino
-    rel2 = {
-        "origen": intermedia_nombre,
         "destino": destino_nombre,
         "tipo": "ASOCIACION",
-        "multiplicidad_origen": mult_destino or "1..*",
-        "multiplicidad_destino": "1",
+        "multiplicidad_origen": mult_origen,
+        "multiplicidad_destino": mult_destino,
         "nombre_asociacion": None,
         "rol_origen": None,
         "rol_destino": None,
+        # Tabla intermedia M:N (se resuelve a id en intercambio_service)
+        "clase_asociacion": intermedia_nombre,
     }
-
-    return [rel1, rel2]
+    return [rel]
 
 
 def _parsear_clase_ea(
@@ -1174,6 +1189,9 @@ def _parse_relacion_devforge(
         "nombre_asociacion": el.attrib.get("name") or None,
         "rol_origen": el.attrib.get("sourceRole") or None,
         "rol_destino": el.attrib.get("targetRole") or None,
+        # Clase de asociación (round-trip DevForge, v2): nombre de la
+        # clase intermedia; intercambio_service lo resuelve a id.
+        "clase_asociacion": el.attrib.get("associationClass") or None,
     }
 
 
@@ -1284,7 +1302,16 @@ def _diagrama_a_xmi_ea(diagrama: Any) -> str:
                 pkg_owned, relacion, origen_xmi, destino_xmi
             )
         else:
-            _relacion_a_xml_ea(pkg_owned, relacion, origen_xmi, destino_xmi)
+            # Clase de asociación (tabla intermedia M:N, v2): se emite el
+            # taggedValue "associationclass" con el xmi.id de la clase
+            # intermedia → EA 15 la muestra como Association Class real
+            # (línea discontinua al punto medio de la asociación).
+            asoc_xmi = id_a_xmi.get(
+                getattr(relacion, "clase_asociacion_id", None)
+            )
+            _relacion_a_xml_ea(
+                pkg_owned, relacion, origen_xmi, destino_xmi, asoc_xmi
+            )
 
     # Diagrama visual (posiciones) — opcional pero útil para que EA lo abra bien
     diagram = ET.SubElement(content, "UML:Diagram", attrib={
@@ -1459,7 +1486,11 @@ def _generalizacion_a_xml_ea(
 
 
 def _relacion_a_xml_ea(
-    parent: ET.Element, relacion: Any, origen_xmi: str, destino_xmi: str
+    parent: ET.Element,
+    relacion: Any,
+    origen_xmi: str,
+    destino_xmi: str,
+    clase_asociacion_xmi: Optional[str] = None,
 ) -> None:
     """
     Genera un <UML:Association> en formato EA.
@@ -1468,6 +1499,11 @@ def _relacion_a_xml_ea(
     <UML:Generalization>); DEPENDENCIA y REALIZACION viajan como
     Association + TaggedValue "tipo_relacion" para que el round-trip
     no las degrade a asociación.
+
+    Si la relación tiene clase de asociación (tabla intermedia M:N, v2)
+    se emite el TaggedValue "associationclass" con el xmi.id de la clase
+    → EA 15 la reconoce como Association Class de verdad (máxima
+    compatibilidad: también lo repite la Class, ver _clase_a_xml_ea).
     """
     xmi_id = f"EAID_rel_{relacion.id}"
 
@@ -1488,6 +1524,13 @@ def _relacion_a_xml_ea(
     if getattr(relacion, "nombre_asociacion", None):
         ET.SubElement(tv_container, "UML:TaggedValue", attrib={
             "tag": "name", "value": relacion.nombre_asociacion,
+        })
+    if clase_asociacion_xmi:
+        # Association Class (UML 2.5.1 §11.5): EA lee este taggedValue
+        # y dibuja la clase intermedia unida a la asociación con línea
+        # discontinua.
+        ET.SubElement(tv_container, "UML:TaggedValue", attrib={
+            "tag": "associationclass", "value": clase_asociacion_xmi,
         })
     if relacion.multiplicidad_origen:
         ET.SubElement(tv_container, "UML:TaggedValue", attrib={"tag": "lb", "value": relacion.multiplicidad_origen})

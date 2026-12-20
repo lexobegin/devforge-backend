@@ -65,6 +65,14 @@ EventType = Literal[
     "interface_created",
     "interface_updated",
     "interface_deleted",
+    # Canal grupal del Agente Dev (CU16, v2): mensajes de TEXTO entre los
+    # desarrolladores del diagrama y del Agente. `chat_message` ENTRA del
+    # cliente (pregunta de un desarrollador) y se retransmite como
+    # `chat_message_created`; el backend también emite chat_message_created
+    # con las respuestas del Agente Dev (canal_service) para que TODOS los
+    # participantes del diagrama las vean en vivo.
+    "chat_message",
+    "chat_message_created",
     # Sincronía
     "diagram_updated",
     "request_sync",

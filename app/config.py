@@ -117,9 +117,9 @@ class Settings(BaseSettings):
     OLLAMA_TIMEOUT_SECONDS: int = 120
 
     # Respaldo 1: cualquier servidor compatible con la API de OpenAI
-    OPENAI_COMPAT_BASE_URL: str = ""
-    OPENAI_COMPAT_API_KEY: str = ""
-    OPENAI_COMPAT_MODEL: str = "gpt-4o-mini"
+    OPENAI_COMPAT_BASE_URL: str = "https://api-inference.modelscope.ai/v1"
+    OPENAI_COMPAT_API_KEY: str = "ms-6ef2480e-d13e-46c7-8547-672955864965"
+    OPENAI_COMPAT_MODEL: str = "Qwen/Qwen4-35B-A3B"
 
     # Respaldo 2: Gemini en la nube (A4)
     GEMINI_API_KEY: str = ""

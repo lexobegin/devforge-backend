@@ -55,14 +55,24 @@ Decisiones de diseño:
   La construcción de la cadena es PEREZOSA (en _llamar_cadena, no en
   __init__) para que el parcheo del factory a nivel de módulo funcione en
   pruebas de integración canal → orquestador.
+
+Cambios v3:
+- _llamar_cadena OMITE los proveedores sin credenciales (método
+  esta_configurado de app/ia/proveedor_respaldo.py; los que no lo
+  implementan se intentan igual que antes), registra cada intento con su
+  causa en los logs y, si TODOS conmutan, lanza UN error agregado que
+  dice qué revisar en el .env (el manejador de app/ia/manejadores_ia.py
+  lo entrega al frontend como HTTP 503 con detalle claro, no más 500).
 """
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 from beanie import PydanticObjectId
 
 from app.ia.llm_provider import (
+    ErrorIA,
     IAIndisponibleError,
     LlmProvider,
     RespuestaProveedorIA,
@@ -73,6 +83,8 @@ from app.models.accion_ia import AccionIA
 from app.repositories.accion_ia_repository import AccionIARepository
 from app.repositories.diagrama_repository import DiagramaRepository
 from app.schemas.agente_schema import AccionIAPropuesta
+
+logger = logging.getLogger("devforge")
 
 
 # ======================================================================
@@ -180,24 +192,60 @@ class OrquestadorAgenteService:
     async def _llamar_cadena(self, mensajes: List[dict]) -> RespuestaProveedorIA:
         """
         Recorre la cadena en orden y usa el primer proveedor que responda.
-        IAIndisponibleError conmuta al siguiente; ErrorIA se PROPAGA
-        (reintentar con otro motor no arregla una respuesta inválida).
-        Cada proveedor recibe su modelo_para("agente") (motor grande).
+
+        v3:
+        - Sin credenciales → el proveedor se OMITE (no se gasta la llamada):
+          se detecta con esta_configurado() (app/ia/proveedor_respaldo.py);
+          los proveedores que no lo implementan se intentan igual que antes.
+        - IAIndisponibleError conmuta al siguiente; ErrorIA se PROPAGA
+          (reintentar con otro motor no arregla una respuesta inválida).
+        - Cada intento y cada fallo quedan en los logs con su causa.
+        - Si TODOS conmutan se lanza UN error agregado que lista los
+          intentos y qué variables del .env revisar (el manejador de
+          app/ia/manejadores_ia.py lo entrega como HTTP 503 con detalle).
         """
         cadena = self._cadena_inyectada or construir_cadena()
         ultimo_error: Optional[Exception] = None
+        intentos: List[str] = []
+
         for proveedor in cadena:
+            nombre = getattr(proveedor, "nombre", None) or type(proveedor).__name__
+
+            # v3: sin credenciales no se intenta (estado normal de un respaldo).
+            esta_config = getattr(proveedor, "esta_configurado", None)
+            if callable(esta_config) and not esta_config():
+                logger.warning(
+                    "IA: proveedor '%s' omitido (no configurado; revise el .env)",
+                    nombre,
+                )
+                intentos.append(f"{nombre}: no configurado")
+                continue
+
             try:
+                logger.info("IA: intentando con el proveedor '%s'", nombre)
                 return await proveedor.generar_chat(
                     mensajes,
                     modelo=proveedor.modelo_para("agente"),
                 )
             except IAIndisponibleError as exc:
+                logger.warning("IA: proveedor '%s' indisponible: %s", nombre, exc)
+                intentos.append(f"{nombre}: {exc}")
                 ultimo_error = exc  # conmutar: intentar el siguiente
                 continue
-        raise ultimo_error or IAIndisponibleError(
-            "Ningún proveedor IA respondió para el Agente Dev"
-        )
+            except ErrorIA as exc:
+                # Igual que antes: una respuesta inválida NO se arregla
+                # cambiando de motor → se propaga (ahora con su log).
+                logger.error("IA: el proveedor '%s' respondió mal: %s", nombre, exc)
+                raise
+
+        detalle = "; ".join(intentos) if intentos else "cadena de proveedores vacía"
+        raise IAIndisponibleError(
+            "Ningún proveedor IA respondió para el Agente Dev. "
+            f"Intentos: [{detalle}]. "
+            "Revise el .env del backend: motor local activo (Ollama con su "
+            "modelo cargado) y respaldos de nube (OPENAI_COMPAT_BASE_URL + "
+            "OPENAI_COMPAT_API_KEY, o GEMINI_API_KEY)."
+        ) from ultimo_error
 
     # ==================================================================
     # INTERPRETACIÓN DE LA RESPUESTA DEL MODELO

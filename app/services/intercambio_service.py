@@ -377,6 +377,18 @@ class IntercambioService:
                 rol_origen=rel_data.get("rol_origen"),
                 rol_destino=rel_data.get("rol_destino"),
             )
+            # Clase de asociación (tabla intermedia M:N, fix v2 igual que
+            # el Ciclo 1): el convertidor la entrega por NOMBRE; se
+            # resuelve contra las clases ya insertadas en este lote. Si
+            # no existe (o es un extremo) se ignora sin romper el import.
+            nombre_asoc = (rel_data.get("clase_asociacion") or "").strip()
+            if nombre_asoc:
+                id_asoc = nombre_a_id.get(nombre_asoc.lower())
+                if (
+                    id_asoc is not None
+                    and id_asoc not in (id_origen, id_destino)
+                ):
+                    relacion.clase_asociacion_id = id_asoc
             diagrama.relaciones.append(relacion)
             resumen["relaciones_insertadas"] += 1
 

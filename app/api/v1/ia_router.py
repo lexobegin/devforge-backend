@@ -41,6 +41,7 @@ from app.schemas.ia_schema import (
     PromptIARequest,
     RespuestaIA,
 )
+from app.schemas.canal_schema import MensajeChatResponse
 from app.services.canal_service import CanalService
 from app.services.ejecutor_acciones_service import EjecutorAccionesService
 
@@ -98,6 +99,32 @@ async def confirmar_acciones(
 # ======================================================================
 # CONSULTAS
 # ======================================================================
+@router.get(
+    "/diagramas/{diagrama_id}/mensajes",
+    response_model=list[MensajeChatResponse],
+    summary="Historial del canal grupal del diagrama (CU16)",
+    description=(
+        "NUEVO v2: mensajes de la conversación del diagrama (preguntas de "
+        "los desarrolladores y respuestas del Agente Dev), el más nuevo "
+        "primero. Miembros del proyecto. El canal grupal del frontend lo "
+        "carga al abrir el panel y lo mantiene al día con el WS "
+        "(chat_message_created)."
+    ),
+)
+async def historial_de_diagrama(
+    diagrama_id: PydanticObjectId,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    current_user: Usuario = Depends(get_current_active_user),
+) -> list[MensajeChatResponse]:
+    return await CanalService().listar_historial(
+        diagrama_id,
+        usuario_id=current_user.id,
+        skip=skip,
+        limit=limit,
+    )
+
+
 @router.get(
     "/mensajes/{id_mensaje}/acciones",
     response_model=list[AccionIAResponse],

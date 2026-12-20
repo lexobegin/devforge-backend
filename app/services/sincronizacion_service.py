@@ -617,6 +617,27 @@ class SincronizacionService:
             rol_origen=payload.get("rol_origen"),
             rol_destino=payload.get("rol_destino"),
         )
+        # Clase de asociación (tabla intermedia M:N, v2): el cliente
+        # offline puede enviar el id real o el NOMBRE de la clase
+        # intermedia (el FIFO de la cola garantiza que CREAR_CLASE de esa
+        # clase ya se aplicó). Se resuelve por id o por nombre.
+        cruda_asoc = payload.get("clase_asociacion_id") or payload.get(
+            "clase_asociacion"
+        )
+        if cruda_asoc:
+            buscado = str(cruda_asoc).strip()
+            candidata = diagrama.clase(buscado)
+            if candidata is None:
+                buscado_l = buscado.lower()
+                for c in diagrama.clases:
+                    if c.nombre.strip().lower() == buscado_l:
+                        candidata = c
+                        break
+            if (
+                candidata is not None
+                and candidata.id not in (origen, destino)
+            ):
+                relacion.clase_asociacion_id = candidata.id
         relacion = await self.relaciones.create(diagrama, relacion)
         return relacion.id
 
