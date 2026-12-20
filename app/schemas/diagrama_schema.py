@@ -301,6 +301,10 @@ class RelacionUMLBase(BaseModel):
     nombre_asociacion: Optional[str] = Field(None, max_length=100)
     rol_origen: Optional[str] = Field(None, max_length=100)
     rol_destino: Optional[str] = Field(None, max_length=100)
+    # Clase de asociación (tabla intermedia de la M:N, UML 2.5.1 §11.5):
+    # id uuid de una ClaseUML del mismo diagrama, distinta de los
+    # extremos. None = la asociación no tiene clase de asociación.
+    clase_asociacion_id: Optional[str] = None
 
 
 class RelacionUMLCreate(RelacionUMLBase):
@@ -316,6 +320,8 @@ class RelacionUMLUpdate(BaseModel):
     nombre_asociacion: Optional[str] = Field(None, max_length=100)
     rol_origen: Optional[str] = Field(None, max_length=100)
     rol_destino: Optional[str] = Field(None, max_length=100)
+    # None explícito QUITA la clase de asociación (select "— Ninguna —").
+    clase_asociacion_id: Optional[str] = None
 
 
 class RelacionUMLResponse(RelacionUMLBase):

@@ -184,6 +184,7 @@ class EjecutorAccionesService:
                 "Debe seleccionar al menos una acción a aplicar"
             )
         resultados: list[AccionIAResponse] = []
+        id_diagrama_afectado: Optional[str] = None
         for accion_id in datos.acciones_a_aplicar:
             accion = await self.aplicar_accion(
                 id_usuario,
@@ -191,6 +192,36 @@ class EjecutorAccionesService:
                 id_mensaje_esperado=datos.id_mensaje,
             )
             resultados.append(AccionIAResponse.model_validate(accion))
+            # Canal grupal (CU16, v2): si al menos una acción se APLICÓ
+            # sobre un diagrama, avisar a TODOS los participantes por WS
+            # (evento ai_action_applied → el frontend de los demás recarga
+            # el diagrama para ver los cambios del Agente en vivo).
+            if (
+                accion.estado == "APLICADA"
+                and accion.id_diagrama is not None
+            ):
+                id_diagrama_afectado = str(accion.id_diagrama)
+        if id_diagrama_afectado:
+            try:
+                from app.websocket.connection_manager import manager
+                from app.websocket.events import build_message
+
+                await manager.broadcast(
+                    id_diagrama_afectado,
+                    build_message(
+                        "ai_action_applied",
+                        {
+                            "id_mensaje": str(datos.id_mensaje),
+                            "aplicadas": sum(
+                                1
+                                for r in resultados
+                                if r.estado == "APLICADA"
+                            ),
+                        },
+                    ),
+                )
+            except Exception:  # pragma: no cover — nunca romper el turno
+                pass
         return resultados
 
     # ==================================================================
@@ -588,7 +619,44 @@ class EjecutorAccionesService:
                 "Ya existe una relación de ese tipo entre esas clases"
             )
 
-        relacion = RelacionUML(**datos.model_dump())
+        # Clase de asociación (tabla intermedia M:N, fix v2 igual que el
+        # Ciclo 1): el prompt del agente la envía por NOMBRE; también se
+        # acepta el uuid directo. Se resuelve contra las clases del
+        # diagrama y se valida que no sea un extremo.
+        clase_asociacion = datos.model_dump().get("clase_asociacion_id")
+        payload_bruto = _traducir_payload(payload)
+        if clase_asociacion is None and payload_bruto.get("clase_asociacion"):
+            buscado = str(payload_bruto["clase_asociacion"]).strip().lower()
+            for c in diagrama.clases:
+                if c.nombre.strip().lower() == buscado:
+                    clase_asociacion = c.id
+                    break
+        if clase_asociacion is not None:
+            if diagrama.clase(clase_asociacion) is None:
+                raise ValidationError(
+                    "La clase de asociación (tabla intermedia) no existe "
+                    "en el diagrama"
+                )
+            if clase_asociacion in (
+                datos.id_clase_origen,
+                datos.id_clase_destino,
+            ):
+                raise ValidationError(
+                    "La clase de asociación no puede ser un extremo de la "
+                    "relación"
+                )
+
+        relacion = RelacionUML(
+            id_clase_origen=datos.id_clase_origen,
+            id_clase_destino=datos.id_clase_destino,
+            tipo_relacion=datos.tipo_relacion,
+            multiplicidad_origen=datos.multiplicidad_origen,
+            multiplicidad_destino=datos.multiplicidad_destino,
+            nombre_asociacion=datos.nombre_asociacion,
+            rol_origen=datos.rol_origen,
+            rol_destino=datos.rol_destino,
+            clase_asociacion_id=clase_asociacion,
+        )
         diagrama.relaciones.append(relacion)
         diagrama.updated_at = _ahora()
         await self.diagramas.update(diagrama)

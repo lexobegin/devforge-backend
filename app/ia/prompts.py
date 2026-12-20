@@ -75,7 +75,11 @@ _PAYLOADS_DOC = (
     "- CREAR_RELACION: {\"id_clase_origen\": uuid, \"id_clase_destino\": uuid, "
     "\"tipo_relacion\": \"ASOCIACION|HERENCIA|AGREGACION|COMPOSICION|DEPENDENCIA\", "
     "\"multiplicidad_origen\": str?, \"multiplicidad_destino\": str?, "
-    "\"nombre_asociacion\": str?}",
+    "\"nombre_asociacion\": str?, \"clase_asociacion\": str?}  "
+    "(clase_asociacion = NOMBRE de la clase intermedia de la relación "
+    "muchos-a-muchos, ej. Alumno—Curso con clase_asociacion \"Inscripcion\"; "
+    "usar UNA sola relación con clase_asociacion, nunca dos relaciones "
+    "intermediadas por la tabla intermedia)",
     "- ELIMINAR_RELACION: {\"id_relacion\": uuid}",
     "- GENERAR_CODIGO: {\"id_proyecto\": str}  (sin id_diagrama: genera el "
     "código Spring Boot del proyecto; el ejecutor lo encadena al generador)",
@@ -163,7 +167,8 @@ Tu única salida posible es UN objeto JSON válido, sin texto fuera del JSON:
       {"clase_origen": "NombreReal", "clase_destino": "OtraClase",
        "tipo_relacion": "ASOCIACION|HERENCIA|AGREGACION|COMPOSICION|DEPENDENCIA",
        "multiplicidad_origen": null, "multiplicidad_destino": null,
-       "nombre_asociacion": null}
+       "nombre_asociacion": null,
+       "clase_asociacion": null}
     ]
   },
   "confianza": 0.0,

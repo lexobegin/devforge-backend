@@ -288,6 +288,37 @@ async def _procesar_mensaje(
         return
 
     # ------------------------------------------------------------------
+    # Canal grupal (CU16, v2): mensaje de TEXTO de un desarrollador.
+    # Se retransmite a los DEMÁS como chat_message_created (el autor ya
+    # tiene su burbuja en local). NO se persiste aquí: la persistencia de
+    # la conversación la hace canal_service vía REST (el mensaje del
+    # autor y la respuesta del Agente Dev quedan en mensajes_chat y en el
+    # historial que sirve GET /ia/diagramas/{id}/mensajes).
+    # ------------------------------------------------------------------
+    if tipo == "chat_message":
+        contenido = str(payload.get("contenido") or "").strip()
+        if not contenido:
+            await manager.send_to_connection(
+                id_conexion,
+                build_error("BAD_MESSAGE", "El mensaje está vacío"),
+            )
+            return
+        await manager.broadcast(
+            id_diagrama,
+            build_message(
+                "chat_message_created",
+                {
+                    "rol": "USUARIO",
+                    "contenido": contenido[:4000],
+                    "origen": str(payload.get("origen") or "TEXTO"),
+                },
+                sender=sender,
+            ),
+            excluir_conexion=id_conexion,
+        )
+        return
+
+    # ------------------------------------------------------------------
     # Cambios reales sobre el diagrama
     # ------------------------------------------------------------------
     if tipo in TIPOS_DE_CAMBIO:

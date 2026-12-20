@@ -655,6 +655,16 @@ class DiagramaService:
         self._validar_multiplicidad(datos.multiplicidad_origen)
         self._validar_multiplicidad(datos.multiplicidad_destino)
 
+        # Clase de asociación (tabla intermedia M:N): validar que exista
+        # en el diagrama y no sea uno de los extremos (v2 Ciclo 2).
+        if datos.clase_asociacion_id is not None:
+            self._validar_clase_asociacion(
+                diagrama,
+                datos.clase_asociacion_id,
+                datos.id_clase_origen,
+                datos.id_clase_destino,
+            )
+
         relacion = RelacionUML(
             id_clase_origen=datos.id_clase_origen,
             id_clase_destino=datos.id_clase_destino,
@@ -664,6 +674,7 @@ class DiagramaService:
             nombre_asociacion=datos.nombre_asociacion,
             rol_origen=datos.rol_origen,
             rol_destino=datos.rol_destino,
+            clase_asociacion_id=datos.clase_asociacion_id,
         )
         # Inserta el embebido y hace save() del documento padre
         relacion = await self.relaciones.create(diagrama, relacion)
@@ -705,6 +716,18 @@ class DiagramaService:
             relacion.rol_origen = datos.rol_origen
         if datos.rol_destino is not None:
             relacion.rol_destino = datos.rol_destino
+        # Clase de asociación: el campo distingue "no enviado" de
+        # "explícito None" (model_fields_set) porque None QUITA la clase
+        # de asociación (select "— Ninguna —" del panel).
+        if "clase_asociacion_id" in datos.model_fields_set:
+            if datos.clase_asociacion_id is not None:
+                self._validar_clase_asociacion(
+                    diagrama,
+                    datos.clase_asociacion_id,
+                    relacion.id_clase_origen,
+                    relacion.id_clase_destino,
+                )
+            relacion.clase_asociacion_id = datos.clase_asociacion_id
 
         await self.relaciones.update(diagrama, relacion)
         return RelacionUMLResponse.model_validate(relacion)
@@ -968,3 +991,25 @@ class DiagramaService:
         if m in ("1", "0..1", "*", "0..*", "1..*", "n", "1..n"):
             return
         raise ValidationError(f"Multiplicidad inválida: '{multiplicidad}'")
+
+    def _validar_clase_asociacion(
+        self,
+        diagrama: Diagrama,
+        clase_asociacion_id: str,
+        id_clase_origen: str,
+        id_clase_destino: str,
+    ) -> None:
+        """
+        Valida la clase de asociación (tabla intermedia de la M:N,
+        UML 2.5.1 §11.5): debe existir en el diagrama y NO puede ser
+        uno de los extremos de la relación.
+        """
+        clase = diagrama.clase(clase_asociacion_id)
+        if clase is None:
+            raise ValidationError(
+                "La clase de asociación no pertenece a este diagrama"
+            )
+        if clase_asociacion_id in (id_clase_origen, id_clase_destino):
+            raise ValidationError(
+                "La clase de asociación no puede ser un extremo de la relación"
+            )
