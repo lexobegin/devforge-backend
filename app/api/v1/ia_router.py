@@ -141,12 +141,10 @@ async def acciones_de_mensaje(
     limit: int = Query(50, ge=1, le=200),
     current_user: Usuario = Depends(get_current_active_user),
 ):
-    # Permisos: el mismo criterio del chat — solo el dueño lee su mensaje
-    await CanalService().obtener_mensaje(
-        id_mensaje, usuario_id=current_user.id
-    )
-    acciones = await AccionIARepository().list_by_mensaje(
-        id_mensaje, skip=skip, limit=limit
+    # v4: permisos + resolución del turno en el servicio (tolera turnos
+    # viejos cuyas acciones quedaron ligadas al mensaje USUARIO).
+    acciones = await CanalService().acciones_del_turno(
+        id_mensaje, usuario_id=current_user.id, skip=skip, limit=limit
     )
     return [AccionIAResponse.model_validate(a) for a in acciones]
 

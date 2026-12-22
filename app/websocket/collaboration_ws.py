@@ -86,7 +86,13 @@ async def collaboration_endpoint(
     # ------------------------------------------------------------------
     # 0) Aceptar PRIMERO (antes de cualquier validación async)
     # ------------------------------------------------------------------
-    await websocket.accept()
+    try:
+        await websocket.accept()
+    except Exception as exc:
+        # El cliente ya cerró (p. ej. doble montaje de React StrictMode):
+        # no hay nada que atender, terminar limpio.
+        logger.info("WS no pudo aceptarse (cliente cerrado): %s", exc)
+        return
     # ------------------------------------------------------------------
     # 1) Validar token
     # ------------------------------------------------------------------
@@ -139,26 +145,32 @@ async def collaboration_endpoint(
     )
 
     # Notificar entrada al resto
-    await manager.broadcast(
-        diagrama_id,
-        build_message(
-            "join",
-            {"id_usuario": id_usuario_str, "nombre": nombre_usuario},
-            sender={"id": id_usuario_str, "nombre": nombre_usuario},
-        ),
-        excluir_conexion=id_conexion,
-    )
+    try:
+        await manager.broadcast(
+            diagrama_id,
+            build_message(
+                "join",
+                {"id_usuario": id_usuario_str, "nombre": nombre_usuario},
+                sender={"id": id_usuario_str, "nombre": nombre_usuario},
+            ),
+            excluir_conexion=id_conexion,
+        )
+    except Exception as exc:  # pragma: no cover — nunca romper por presencia
+        logger.debug("No se pudo difundir join: %s", exc)
 
     # Snapshot inicial: lista de conectados al diagrama
-    await manager.send_to_connection(
-        id_conexion,
-        build_message(
-            "sync_snapshot",
-            {
-                "conectados": manager.usuarios_conectados(diagrama_id),
-            },
-        ),
-    )
+    try:
+        await manager.send_to_connection(
+            id_conexion,
+            build_message(
+                "sync_snapshot",
+                {
+                    "conectados": manager.usuarios_conectados(diagrama_id),
+                },
+            ),
+        )
+    except Exception as exc:  # pragma: no cover — nunca romper por snapshot
+        logger.debug("No se pudo enviar sync_snapshot: %s", exc)
 
     # ------------------------------------------------------------------
     # 4) Bucle de mensajes
@@ -185,21 +197,34 @@ async def collaboration_endpoint(
 
     except WebSocketDisconnect:
         logger.info("WS desconectado por el cliente: usuario=%s", id_usuario_str)
+    except RuntimeError as exc:
+        # v4 FIX: la carrera de doble conexión (React StrictMode / reconexión
+        # rápida del mismo usuario) puede dejar el socket cerrado a nivel
+        # ASGI cuando el bucle ya corriendo intenta recibir. Es una
+        # desconexión limpia, NO un error: se registra sin traceback y con
+        # el mismo cierre que WebSocketDisconnect.
+        logger.info("WS cerrado por el cliente (socket ya no activo): %s", exc)
     except Exception as exc:
         logger.exception("Error inesperado en WS: %s", exc)
     finally:
         # ------------------------------------------------------------------
-        # 5) Limpieza
+        # 5) Limpieza (defendida: un error aquí no debe romper el cierre)
         # ------------------------------------------------------------------
-        await manager.disconnect(diagrama_id, id_conexion)
-        await manager.broadcast(
-            diagrama_id,
-            build_message(
-                "leave",
-                {"id_usuario": id_usuario_str, "nombre": nombre_usuario},
-                sender={"id": id_usuario_str, "nombre": nombre_usuario},
-            ),
-        )
+        try:
+            await manager.disconnect(diagrama_id, id_conexion)
+        except Exception:  # pragma: no cover
+            pass
+        try:
+            await manager.broadcast(
+                diagrama_id,
+                build_message(
+                    "leave",
+                    {"id_usuario": id_usuario_str, "nombre": nombre_usuario},
+                    sender={"id": id_usuario_str, "nombre": nombre_usuario},
+                ),
+            )
+        except Exception:  # pragma: no cover
+            pass
 
 
 # ======================================================================

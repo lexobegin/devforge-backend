@@ -117,13 +117,47 @@ class Settings(BaseSettings):
     OLLAMA_TIMEOUT_SECONDS: int = 120
 
     # Respaldo 1: cualquier servidor compatible con la API de OpenAI
+    # (ModelScope en desarrollo). SEGURIDAD v4: la clave SOLO vive en el
+    # .env — nunca dejar claves reales como default del código.
     OPENAI_COMPAT_BASE_URL: str = "https://api-inference.modelscope.ai/v1"
-    OPENAI_COMPAT_API_KEY: str = "ms-6ef2480e-d13e-46c7-8547-672955864965"
+    OPENAI_COMPAT_API_KEY: str = ""
     OPENAI_COMPAT_MODEL: str = "Qwen/Qwen4-35B-A3B"
+    # v4.3 — modelo MULTIMODAL (visión) del endpoint OpenAI-compat para la
+    # IA de visión (vacío = ese canal no participa en la visión).
+    OPENAI_COMPAT_MODEL_VISION: str = ""
 
-    # Respaldo 2: Gemini en la nube (A4)
+    # Respaldo 2: Groq en la nube (v4 — respuesta rápida)
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
+    GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
+
+    # Respaldo 3: Gemini en la nube (A4)
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-1.5-flash"
+
+    # Modelos de VISIÓN (v4.3): para imágenes se usan modelos CON capacidad
+    # de visión, que NO son los mismos del chat de texto.
+    # v4.3: Groq retiró meta-llama/llama-4-scout-17b-16e-instruct (jul-2026)
+    # y ya no lista modelos de visión estables → el default es VACÍO y el
+    # módulo vision_ia AUTO-DESCUBRE un modelo multimodal con GET /models.
+    # Definirlo aquí FUERZA ese modelo concreto.
+    GROQ_MODEL_VISION: str = ""
+    GEMINI_MODEL_VISION: str = "gemini-2.0-flash"
+
+    # Whisper en la nube (Groq) para transcripción de voz (v4.2). Si
+    # WHISPER_API_KEY queda vacía se usa GROQ_API_KEY (misma plataforma).
+    WHISPER_API_KEY: str = ""
+    WHISPER_SERVER_URL: str = "https://api.groq.com/openai/v1/audio/transcriptions"   # vacío → https://api.groq.com/openai/v1/audio/transcriptions
+    WHISPER_MODEL: str = "whisper-large-v3-turbo"
+
+    # Estilo Ciclo 1 (compatibilidad): si el .env aún trae AI_PROVIDER /
+    # AI_API_KEY / AI_BASE_URL / AI_MODEL_VISION, la VISIÓN y la VOZ los
+    # aceptan como fuente alternativa cuando apuntan a Groq. La cadena de
+    # CHAT no los usa (para chat están IA_PROVIDER/IA_CADENA_RESPALDO).
+    AI_PROVIDER: str = "groq"
+    AI_API_KEY: str = ""
+    AI_BASE_URL: str = "https://api.groq.com/openai/v1"
+    AI_MODEL_VISION: str = "qwen/qwen3.8-27b"
 
     # ------------------------------------------------------------------
     # Voz (Ciclo 2) — transcripción local con faster-whisper

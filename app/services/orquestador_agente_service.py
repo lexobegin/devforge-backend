@@ -111,6 +111,51 @@ class TurnoAgente:
 
 
 # ======================================================================
+# Firma de acciones (v4.4 — dedupe de propuestas reemplazadas)
+# ======================================================================
+def _firma_accion(tipo_accion: str, payload: dict) -> Optional[str]:
+    """
+    Huella lógica de una acción sobre el diagrama: acciones DISTINTAS del
+    modelo con la misma firma compiten por el mismo objetivo (dos
+    CREAR_CLASE "Horario" en turnos seguidos) y la VIEJA debe descartarse
+    cuando llega una nueva, para que la confirmación no aplique duplicados
+    (dos clases Horario en el lienzo) ni ediciones desactualizadas.
+    None = acción sin objetivo único (GENERAR_CODIGO, payload incompleto):
+    no participa del dedupe.
+    """
+    datos = payload or {}
+    tipo = (tipo_accion or "").strip().upper()
+
+    def _s(*partes: Any) -> Optional[str]:
+        limpios = [str(p).strip() for p in partes if p not in (None, "")]
+        if len(limpios) < len(partes):
+            return None
+        return f"{tipo}|{'|'.join(limpios)}"
+
+    if tipo == "CREAR_CLASE":
+        nombre = str(datos.get("nombre") or "").strip().casefold()
+        return _s(nombre)
+    if tipo in ("MODIFICAR_CLASE", "ELIMINAR_CLASE"):
+        return _s(datos.get("id_clase"))
+    if tipo == "AGREGAR_ATRIBUTO":
+        return _s(
+            datos.get("id_clase"),
+            str(datos.get("nombre") or "").strip().casefold(),
+        )
+    if tipo in ("MODIFICAR_ATRIBUTO", "ELIMINAR_ATRIBUTO"):
+        return _s(datos.get("id_atributo"))
+    if tipo == "CREAR_RELACION":
+        return _s(
+            datos.get("id_clase_origen"),
+            datos.get("id_clase_destino"),
+            str(datos.get("tipo_relacion") or "").strip().upper(),
+        )
+    if tipo == "ELIMINAR_RELACION":
+        return _s(datos.get("id_relacion"))
+    return None
+
+
+# ======================================================================
 # OrquestadorAgenteService
 # ======================================================================
 class OrquestadorAgenteService:
@@ -155,12 +200,59 @@ class OrquestadorAgenteService:
 
         texto, acciones_brutas = self._interpretar(respuesta.texto)
 
+        # v4.4 — pendientes ANTES de crear las nuevas: toda AccionIA
+        # PROPUESTA anterior del diagrama con la MISMA firma que una
+        # acción nueva queda RECHAZADA ("reemplazada"), para que la
+        # confirmación (botón o texto) no aplique dos veces el mismo
+        # objetivo (p. ej. la clase Horario propuesta en turnos seguidos).
+        try:
+            pendientes_previos = list(
+                await self.acciones.list_pendientes_by_diagrama(id_diagrama)
+            )
+        except Exception:  # noqa: BLE001 — sin pendientes el turno sigue
+            pendientes_previos = []
+
         propuestas: list[AccionIAPropuesta] = []
+        firmas_del_turno: set[str] = set()
+        avisos_dedupe: list[str] = []
         for tipo, payload, descripcion in acciones_brutas:
             if tipo == "GENERAR_CODIGO":
                 # Única acción sin diagrama: el backend inyecta el
                 # id_proyecto REAL (el modelo no puede inventarlo).
                 payload = await self._fijar_id_proyecto(payload, id_diagrama)
+
+            firma = _firma_accion(tipo, payload)
+            if firma:
+                # a) duplicado DENTRO del mismo turno (el modelo propone
+                #    dos veces lo mismo): solo la primera se persiste.
+                if firma in firmas_del_turno:
+                    avisos_dedupe.append(
+                        f"acción duplicada descartada ({tipo}): ya estaba "
+                        "propuesta en este mismo turno"
+                    )
+                    continue
+                firmas_del_turno.add(firma)
+                # b) propuestas VIEJAS con el mismo objetivo: reemplazadas.
+                for vieja in pendientes_previos:
+                    if (
+                        vieja.estado == "PROPUESTA"
+                        and _firma_accion(vieja.tipo_accion, vieja.payload)
+                        == firma
+                    ):
+                        vieja.marcar_rechazada(
+                            "Reemplazada por una propuesta más reciente del "
+                            "Agente Dev"
+                        )
+                        try:
+                            await self.acciones.update(vieja)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                "No se pudo descartar la propuesta vieja "
+                                "%s: %s",
+                                vieja.id,
+                                exc,
+                            )
+
             accion = await self.acciones.create(
                 AccionIA(
                     id_usuario=id_usuario,
@@ -173,10 +265,20 @@ class OrquestadorAgenteService:
             )
             propuestas.append(
                 AccionIAPropuesta(
+                    # v4: el id real del documento AccionIA viaja en la
+                    # respuesta: el frontend confirma DIRECTAMENTE por id
+                    # (antes solo tipo/payload y tenía que listar por
+                    # mensaje — fuente del bug del "✓ Aplicado" sin efecto).
+                    id=str(accion.id),
                     tipo_accion=accion.tipo_accion,
                     payload=accion.payload,
                     descripcion=descripcion,
                 )
+            )
+
+        if avisos_dedupe:
+            texto = texto.rstrip() + "\n\n" + "\n".join(
+                f"(Aviso: {a}.)" for a in avisos_dedupe
             )
 
         return TurnoAgente(

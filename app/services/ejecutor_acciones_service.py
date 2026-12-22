@@ -190,6 +190,12 @@ class EjecutorAccionesService:
                 id_usuario,
                 accion_id,
                 id_mensaje_esperado=datos.id_mensaje,
+                # v4.4 — CANAL GRUPAL: la propuesta puede ser de OTRO
+                # miembro (llegó por el WS del canal) y cualquiera con rol
+                # EDITOR del proyecto puede aplicarla. La protección real
+                # sigue siendo _require_editor sobre el proyecto del
+                # diagrama, no la propiedad del turno.
+                permitir_otro_dueno=True,
             )
             resultados.append(AccionIAResponse.model_validate(accion))
             # Canal grupal (CU16, v2): si al menos una acción se APLICÓ
@@ -233,9 +239,10 @@ class EjecutorAccionesService:
         accion_id: PydanticObjectId,
         *,
         id_mensaje_esperado: Optional[PydanticObjectId] = None,
+        permitir_otro_dueno: bool = False,
     ) -> AccionIA:
         """
-        Aplica UNA acción PROPUESTA (dueño + permisos de edición) sobre el
+        Aplica UNA acción PROPUESTA (dueño o miembro editor) sobre el
         lienzo y la marca APLICADA (con el id real del elemento tocado) o
         FALLIDA (con el motivo del fallo de validación). Devuelve el
         documento AccionIA actualizado.
@@ -243,11 +250,29 @@ class EjecutorAccionesService:
         `id_mensaje_esperado` es la trazabilidad del lote: si la
         confirmación llega por un mensaje y la acción nació de otro, se
         detecta ANTES de tocar el lienzo (ConflictError).
+
+        v4.4 — `permitir_otro_dueno` (canal grupal): con True, una acción
+        propuesta por OTRO usuario puede ser aplicada por el llamante SIEMPRE
+        que sea EDITOR del proyecto del diagrama (el chequeo de
+        _require_editor ya corre para toda acción de lienzo). Para
+        GENERAR_CODIGO ajeno sigue prohibido: sin diagrama no hay membresía
+        que validar. Con False (default) se conserva el criterio histórico:
+        solo el dueño confirma.
         """
         accion = await self.acciones.get_by_id(accion_id)
         if accion is None:
             raise NotFoundError("Acción no encontrada")
-        if accion.id_usuario != id_usuario:
+        if accion.id_usuario != id_usuario and not permitir_otro_dueno:
+            raise ForbiddenError(
+                "No puede confirmar acciones de otro usuario"
+            )
+        if (
+            accion.id_usuario != id_usuario
+            and permitir_otro_dueno
+            and accion.id_diagrama is None
+        ):
+            # Acción ajena SIN diagrama (GENERAR_CODIGO): no hay proyecto
+            # cuya membresía autorice al llamante.
             raise ForbiddenError(
                 "No puede confirmar acciones de otro usuario"
             )

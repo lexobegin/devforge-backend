@@ -37,6 +37,7 @@ Errores:
   conmuta: reintentar con otro motor no arregla un prompt inválido.
 """
 
+import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -45,6 +46,8 @@ from typing import Any, Dict, List, Literal, Optional
 import httpx
 
 from app.config import Settings, settings
+
+logger = logging.getLogger("devforge")
 
 # Rol de consumo: el Agente Dev (CU16-CU21) usa el motor grande; el
 # Asistente Guía (CU23) el liviano.
@@ -283,12 +286,14 @@ def construir_cadena(cfg: Optional[Settings] = None) -> List[LlmProvider]:
     # Import diferido: llm_provider no depende de las implementaciones al
     # importarse (las implementaciones SÍ importan de llm_provider).
     from app.ia.ollama_provider import OllamaProvider
+    from app.ia.proveedor_groq import GroqProvider
     from app.ia.proveedor_respaldo import GeminiProvider, OpenAICompatProvider
 
     fabricas = {
         "ollama": OllamaProvider,
         "openai_compat": OpenAICompatProvider,
         "gemini": GeminiProvider,
+        "groq": GroqProvider,
     }
 
     cadena: List[LlmProvider] = []
@@ -300,4 +305,17 @@ def construir_cadena(cfg: Optional[Settings] = None) -> List[LlmProvider]:
                 f"(válidos: {', '.join(sorted(fabricas))})"
             )
         cadena.append(fabrica(cfg))
+
+    # v4: si GROQ_API_KEY está definida y "groq" NO está en la cadena
+    # explícita, se agrega como ÚLTIMO respaldo (cierra el item
+    # "ModelScope + Groq" de la v3 sin tocar IA_CADENA_RESPALDO del .env).
+    if "groq" not in cfg.IA_CADENA_COMPLETA:
+        respaldo_groq = GroqProvider(cfg)
+        if respaldo_groq.esta_configurado():
+            logger.info(
+                "IA: GROQ_API_KEY definida y 'groq' fuera de la cadena — "
+                "se agrega como último respaldo"
+            )
+            cadena.append(respaldo_groq)
+
     return cadena
