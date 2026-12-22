@@ -67,10 +67,17 @@ class AccionIAPropuesta(BaseModel):
     El LLM no toca el lienzo: el backend valida el payload con los *Update
     de diagrama_schema antes de aplicarlo.
     Ejemplo:
-        {"tipo_accion": "CREAR_CLASE", "payload": {"nombre": "Paciente",
-         "atributos": [{"nombre": "ci", "tipo_dato": "str"}]}}
+        {"id": "6b2f...", "tipo_accion": "CREAR_CLASE", "payload": {"nombre":
+         "Paciente", "atributos": [{"nombre": "ci", "tipo_dato": "str"}]}}
     """
 
+    # v4: id del documento AccionIA (estado PROPUESTA) ya persistido. El
+    # frontend lo usa para confirmar DIRECTAMENTE por id (POST
+    # /ia/acciones/confirmar) sin pasar por el listado por mensaje.
+    # None solo en turnos viejos o acciones sembradas por otra vía.
+    id: Optional[str] = Field(
+        None, description="Id de la AccionIA persistida (estado PROPUESTA)"
+    )
     tipo_accion: str = Field(
         ...,
         max_length=50,
@@ -117,6 +124,11 @@ class RespuestaIA(BaseModel):
     texto_respuesta: str = Field(..., description="Respuesta en lenguaje natural")
     acciones_propuestas: list[AccionIAPropuesta] = Field(default_factory=list)
     requiere_confirmacion: bool = Field(default=True)
+    # v4.4 — TRUE cuando el CANAL ya aplicó las acciones pendientes en el
+    # mismo turno (confirmación por texto: "confirmado", "ok crealo"…).
+    # Las acciones_propuestas viajan con estado final APLICADA y el
+    # frontend NO muestra el botón "Aplicar" (recarga el lienzo directo).
+    acciones_aplicadas: bool = Field(default=False)
 
 
 class ConfirmarAccionIARequest(BaseModel):

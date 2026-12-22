@@ -137,6 +137,31 @@ class AccionIARepository:
             .to_list()
         )
 
+    async def revincular_mensaje(
+        self,
+        accion_ids: Sequence[PydanticObjectId],
+        id_mensaje: PydanticObjectId,
+    ) -> int:
+        """
+        v4: apunta las AccionIA del turno al mensaje ASISTENTE.
+
+        Las acciones nacen ligadas al mensaje USUARIO (el canal persistió
+        ese mensaje ANTES de llamar al motor). El frontend confirma con el
+        id del mensaje ASISTENTE (RespuestaIA.id_mensaje), así que el
+        canal revincula las acciones del turno al mensaje ASISTENTE justo
+        después de crearlo: con eso, listar y confirmar por ese id
+        funcionan de punta a punta.
+        """
+        total = 0
+        for accion_id in accion_ids:
+            accion = await AccionIA.get(accion_id)
+            if accion is None:
+                continue
+            accion.id_mensaje = id_mensaje
+            await accion.save()
+            total += 1
+        return total
+
     async def list_pendientes_by_diagrama(
         self, diagrama_id: PydanticObjectId
     ) -> Sequence[AccionIA]:

@@ -3,11 +3,20 @@
 Cierra el item 'Whisper' de la v3. Usa la API de audio de Groq
 (https://api.groq.com/openai/v1/audio/transcriptions) con whisper-large-v3-turbo.
 
-Variables del .env:
-    WHISPER_SERVER_URL = https://api.groq.com/openai/v1/audio/transcriptions
-    WHISPER_API_KEY    = gsk_...
+v4.2 — CORRECCION: las claves ya NO se leen con os.getenv() como fuente
+principal. El backend carga el .env con pydantic-settings (app.config),
+que NO exporta las variables al entorno del proceso: con os.getenv() la
+voz decia "Whisper no configurado" aunque GROQ_API_KEY estuviera en el
+.env. Ahora se lee PRIMERO de app.config.settings y SOLO como plan B del
+entorno del proceso, mas el estilo Ciclo 1 (AI_API_KEY) como tercera
+opcion.
+
+Variables del .env reconocidas:
+    WHISPER_API_KEY    = gsk_...  (opcional: si falta usa GROQ_API_KEY)
+    WHISPER_SERVER_URL = https://api.groq.com/openai/v1/audio/transcriptions (opcional)
     WHISPER_MODEL      = whisper-large-v3-turbo
-Si falta WHISPER_API_KEY usa GROQ_API_KEY (es la misma plataforma).
+    GROQ_API_KEY       = gsk_...  (requisito en la practica: vision y voz)
+    AI_API_KEY         = gsk_...  (estilo Ciclo 1, ultima opcion)
 
 Registro en main.py (2 lineas, junto a los demas include_router):
     from app.ia.whisper_ia import router as router_whisper
@@ -21,6 +30,7 @@ import os
 import httpx
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
+from app.config import settings
 from app.ia.llm_provider import IAIndisponibleError
 
 logger = logging.getLogger("devforge")
@@ -39,18 +49,40 @@ def _limpiar(valor) -> str:
     return str(valor).strip().strip("'\"").strip()
 
 
+def _valor(nombre: str) -> str:
+    """
+    Lee una variable de configuracion:
+      1) app.config.settings — el .env que carga pydantic-settings;
+      2) el entorno del proceso (os.getenv), por si fue exportada a mano.
+    """
+    try:
+        de_settings = _limpiar(getattr(settings, nombre, None))
+    except Exception:  # pragma: no cover — defensa
+        de_settings = ""
+    return de_settings or _limpiar(os.getenv(nombre))
+
+
 def _cliente() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=TIMEOUT_HTTP)
 
 
 def _config_whisper():
-    clave = _limpiar(os.getenv("WHISPER_API_KEY")) or _limpiar(os.getenv("GROQ_API_KEY"))
+    # 1) variables propias de Whisper (settings → entorno)
+    clave = _valor("WHISPER_API_KEY") or _valor("GROQ_API_KEY")
+    # 2) estilo Ciclo 1: AI_API_KEY cuando apunta a Groq
     if not clave:
-        # Si la clave "generica" apunta a Groq, tambien sirve
-        if "groq" in _limpiar(os.getenv("OPENAI_SERVER_URL")).lower():
-            clave = _limpiar(os.getenv("OPENAI_API_KEY"))
-    url = _limpiar(os.getenv("WHISPER_SERVER_URL")) or URL_POR_DEFECTO
-    modelo = _limpiar(os.getenv("WHISPER_MODEL")) or MODELO_POR_DEFECTO
+        clave_ai = _valor("AI_API_KEY")
+        if clave_ai and (
+            _valor("AI_PROVIDER").lower() == "groq"
+            or "groq" in _valor("AI_BASE_URL").lower()
+            or clave_ai.lower().startswith("gsk_")
+        ):
+            clave = clave_ai
+    # 3) clave "generica" del entorno que apunte a Groq (plan B historico)
+    if not clave and "groq" in _valor("OPENAI_SERVER_URL").lower():
+        clave = _valor("OPENAI_API_KEY")
+    url = _valor("WHISPER_SERVER_URL") or URL_POR_DEFECTO
+    modelo = _valor("WHISPER_MODEL") or MODELO_POR_DEFECTO
     return url, clave, modelo
 
 
@@ -60,7 +92,8 @@ async def transcribir_audio(audio: UploadFile = File(...)):
     url, clave, modelo = _config_whisper()
     if not clave:
         raise IAIndisponibleError(
-            "Whisper no configurado: defina WHISPER_API_KEY (o GROQ_API_KEY) en el .env"
+            "Whisper no configurado: defina WHISPER_API_KEY (o GROQ_API_KEY) "
+            "en el .env — o el estilo del Ciclo 1 con AI_PROVIDER=groq + AI_API_KEY"
         )
 
     contenido = await audio.read()
@@ -102,7 +135,8 @@ async def transcribir_audio(audio: UploadFile = File(...)):
     if respuesta.status_code in (401, 403):
         raise IAIndisponibleError(
             f"Whisper: clave rechazada (HTTP {respuesta.status_code}). "
-            "Revise WHISPER_API_KEY en el .env"
+            "Revise WHISPER_API_KEY / GROQ_API_KEY en el .env (clave REAL de "
+            "console.groq.com, no el texto de ejemplo 'gsk_...')"
         )
     if respuesta.status_code == 429:
         raise IAIndisponibleError(

@@ -68,6 +68,16 @@ class MensajeChatResponse(BaseModel):
     # del usuario o del sistema.
     modelo: Optional[str] = None
     created_at: datetime
+    # v4.3 — CANAL GRUPAL (CU16): nombre visible del autor del mensaje
+    # (nombre_completo del Usuario). El canal grupal del frontend lo
+    # muestra en la burbuja: así TODOS ven quién preguntó y quién respondió
+    # también en el historial (el WS ya lo difundía en el payload).
+    autor: Optional[str] = None
+    # v4.4 — turno ASISTENTE que aún tiene AccionIA PROPUESTA sin resolver:
+    # el frontend muestra el botón "Aplicar al diagrama" aunque las
+    # acciones no viajen embebidas (el cliente las lista por id_mensaje al
+    # confirmar). False en mensajes USUARIO/SISTEMA.
+    tiene_acciones_pendientes: bool = False
 
 
 # ======================================================================

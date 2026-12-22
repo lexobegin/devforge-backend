@@ -149,12 +149,54 @@ class SketchRecognizer:
             10,
         )
 
+        # v4 FIX (polaridad): THRESH_BINARY_INV deja la "tinta" (trazos)
+        # en BLANCO sobre fondo negro. Con imágenes de fondo OSCURO
+        # (captura del editor en modo oscuro, foto con poca luz) el
+        # resultado queda invertido: el fondo pasa a blanco (>50% de la
+        # imagen) y los contornos de las cajas se pierden. Se detecta y
+        # corrige automáticamente.
+        try:
+            proporcion_tinta = self._np.count_nonzero(binaria) / float(
+                binaria.size
+            )
+            if proporcion_tinta > 0.5:
+                logger.info(
+                    "Visión: imagen con fondo oscuro detectada "
+                    "(tinta=%.2f); invirtiendo polaridad", proporcion_tinta
+                )
+                binaria = self._cv2.bitwise_not(binaria)
+        except Exception as exc:  # pragma: no cover — defensa
+            logger.debug("No se pudo evaluar la polaridad: %s", exc)
+
         # 4) Detectar cajas
         cajas = self._detectar_cajas(binaria, ancho, alto)
+
+        # v4: segundo intento con umbral global Otsu (fotos con sombra o
+        # contraste irregular donde el umbral adaptativo no cierra las
+        # cajas). Solo si el primer intento no encontró nada.
+        if not cajas:
+            try:
+                _, otsu = self._cv2.threshold(
+                    gris, 0, 255,
+                    self._cv2.THRESH_BINARY_INV + self._cv2.THRESH_OTSU,
+                )
+                cajas = self._detectar_cajas(otsu, ancho, alto)
+                if cajas:
+                    binaria = otsu  # para la detección de líneas
+                    logger.info(
+                        "Visión: %d caja(s) recuperada(s) con umbral Otsu",
+                        len(cajas),
+                    )
+            except Exception as exc:  # pragma: no cover — defensa
+                logger.debug("Umbral Otsu falló: %s", exc)
+
         if not cajas:
             advertencias.append(
-                "No se detectaron cajas de clase en la imagen. "
-                "Pruebe con una imagen más nítida o con contraste."
+                "No se detectaron cajas de clase con el detector local "
+                "(OpenCV/OCR). Se intenta con el modelo de visión IA; el "
+                "resultado incluirá el motivo REAL si este falla (claves "
+                "de visión en el .env: GROQ_API_KEY / GEMINI_API_KEY / "
+                "OPENAI_COMPAT_MODEL_VISION)."
             )
             return resultado
 
