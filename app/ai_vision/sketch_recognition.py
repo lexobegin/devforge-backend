@@ -194,9 +194,10 @@ class SketchRecognizer:
             advertencias.append(
                 "No se detectaron cajas de clase con el detector local "
                 "(OpenCV/OCR). Se intenta con el modelo de visión IA; el "
-                "resultado incluirá el motivo REAL si este falla (claves "
-                "de visión en el .env: GROQ_API_KEY / GEMINI_API_KEY / "
-                "OPENAI_COMPAT_MODEL_VISION)."
+                "resultado incluirá el motivo REAL si este falla (canal "
+                "de visión en el .env: OPENAI_COMPAT_API_KEY con "
+                "auto-descubrimiento del modelo multimodal, o "
+                "GROQ_API_KEY, o GEMINI_API_KEY)."
             )
             return resultado
 

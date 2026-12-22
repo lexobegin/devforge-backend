@@ -14,15 +14,24 @@ Flujo:
 v4 — RESPALDO CON MODELO DE VISIÓN LLM (adiós "ClaseN"):
 - Si el pipeline LOCAL no encontró ninguna clase (imagen oscura, foto con
   poco contraste, OCR ausente, umbral que no cierra las cajas…), se
-  consulta el modelo de visión LLM de app/ia/vision_ia.py:
-      1) Groq  (meta-llama/llama-4-scout-17b-16e-instruct, GROQ_API_KEY)
-      2) Gemini (gemini-2.0-flash, GEMINI_API_KEY)
+  consulta el modelo de visión LLM de app/ia/vision_ia.py, que ahora
+  (v4.6) incluye el canal OPENAI_COMPAT (ModelScope) con auto-descubrimiento
+  del modelo multimodal — la misma clave que usa el Agente Dev.
 - El LLM devuelve JSON estructurado {clases, relaciones}; se normaliza al
   MISMO formato que produce el reconstructor local (clases con atributos
   y operaciones completas, relaciones con ids locales "ia-clase-N") para
   que el cliente lo inserte igual que siempre.
-- Si tampoco hay claves de visión, se devuelve el resultado local con sus
-  advertencias (comportamiento del Ciclo 1, sin romper nada).
+- Si tampoco hay proveedor de visión, se devuelve el resultado local con
+  sus advertencias (comportamiento del Ciclo 1, sin romper nada).
+
+v4.6 — NORMALIZADOR TOLERANTE A STRINGS:
+- La consigna del LLM pide atributos/métodos como objetos {nombre,
+  tipo_dato, visibilidad, ...}, pero admite también strings simples
+  ("dia: str", "+ reservarHorario(): bool"). Hasta v4.5 el normalizador
+  DESCARTABA los strings (isinstance dict → continue), así que el
+  respaldo LLM devolvía clases SIN atributos ni operaciones aunque la
+  imagen los tuviera. Ahora se parsean ambas formas (y se lee la clave
+  "metodos" además de "operaciones").
 
 Dependencias del respaldo: solo las API keys en el .env (sin OpenCV en el
 camino del LLM). Las excepciones que usa (AIServiceError,
@@ -30,6 +39,7 @@ BadRequestError) existen en el exceptions real del Ciclo 2 (Tanda 19).
 """
 
 import logging
+import re
 from typing import Any, Optional
 
 from app.config import settings
@@ -62,6 +72,13 @@ _MAPA_VISIBILIDAD = {
     "PACKAGE": "~",
 }
 
+# Regex de operación en formato string: "nombre(params): retorno"
+_RE_OPERACION = re.compile(
+    r"^(?P<nombre>[A-Za-z_][\wáéíóúñÁÉÍÓÚÑÜü]*)\s*"
+    r"\((?P<parametros>[^)]*)\)\s*"
+    r"(?::\s*(?P<retorno>[\wáéíóúñÁÉÍÓÚÑÜü\[\]<>, ]+))?$"
+)
+
 
 def _adivinar_mime(imagen_bytes: bytes) -> Optional[str]:
     """MIME por números mágicos (el LLM necesita el content-type correcto)."""
@@ -80,6 +97,119 @@ def _visibilidad_uml(valor: Any) -> str:
     """Palabra o símbolo del LLM → símbolo UML (+ - # ~)."""
     texto = str(valor or "").strip().upper()
     return _MAPA_VISIBILIDAD.get(texto, "-")
+
+
+def _separar_visibilidad(texto: str, por_defecto: str) -> tuple[str, str]:
+    """
+    v4.6 — separa el prefijo de visibilidad de un miembro en string:
+      "- dia: str"          → ("-", "dia: str")
+      "+ reservar(): bool"  → ("+", "reservar(): bool")
+      "# id: int"           → ("#", "id: int")
+      "nombre: str"         → (por_defecto, "nombre: str")
+    """
+    limpio = texto.strip()
+    if not limpio:
+        return por_defecto, ""
+    if limpio[0] in "+-#~":
+        return limpio[0], limpio[1:].strip()
+    # Palabra COMPLETA de visibilidad seguida de espacio ("PRIVADO id: int");
+    # un atributo llamado "paquete: str" NO se confunde con visibilidad.
+    espacio = limpio.find(" ")
+    if espacio > 0:
+        palabra = limpio[:espacio].strip().upper()
+        if palabra in _MAPA_VISIBILIDAD and len(palabra) > 1:
+            return _MAPA_VISIBILIDAD[palabra], limpio[espacio + 1:].strip()
+    return por_defecto, limpio
+
+
+def _atributo_desde_string(texto: str, orden: int) -> Optional[dict[str, Any]]:
+    """
+    v4.6 — parsea un atributo en string simple:
+      "dia: str"                  → {nombre: dia, tipo_dato: str, ...}
+      "- disponible: bool = true" → {nombre: disponible, tipo_dato: bool,
+                                     visibilidad: -, valor_defecto: true}
+      "nombre"                    → {nombre: nombre, tipo_dato: str}
+    """
+    visibilidad, cuerpo = _separar_visibilidad(texto, por_defecto="-")
+    if not cuerpo:
+        return None
+    valor_defecto: Optional[str] = None
+    if "=" in cuerpo:
+        cuerpo, defecto = cuerpo.split("=", 1)
+        valor_defecto = defecto.strip()[:100] or None
+    if ":" in cuerpo:
+        nombre, tipo = cuerpo.split(":", 1)
+        nombre = nombre.strip()
+        tipo = tipo.strip().split()[0] if tipo.strip() else "str"
+    else:
+        partes = cuerpo.split()
+        nombre = partes[0] if partes else ""
+        tipo = partes[1] if len(partes) > 1 else "str"
+    nombre = nombre.strip()
+    if not nombre:
+        return None
+    return {
+        "nombre": nombre[:100],
+        "tipo_dato": (tipo or "str")[:50] or "str",
+        "visibilidad": visibilidad,
+        "es_estatico": False,
+        "valor_defecto": valor_defecto,
+        "orden": orden,
+    }
+
+
+def _operacion_desde_string(texto: str, orden: int) -> Optional[dict[str, Any]]:
+    """
+    v4.6 — parsea una operación en string simple:
+      "consultarDisponibilidad(): bool" → nombre/retorno/parametros []
+      "- reservarHorario(paciente: Paciente): bool"
+      "esValido()"                      → tipo_retorno None
+      "ejecutar"                        → sin paréntesis, solo nombre
+    """
+    visibilidad, cuerpo = _separar_visibilidad(texto, por_defecto="+")
+    if not cuerpo:
+        return None
+    coincidencia = _RE_OPERACION.match(cuerpo.strip())
+    if coincidencia:
+        nombre = coincidencia.group("nombre").strip()
+        parametros: list[dict[str, Any]] = []
+        crudos = coincidencia.group("parametros") or ""
+        for i, crudo in enumerate(crudos.split(",")):
+            crudo = crudo.strip()
+            if not crudo:
+                continue
+            if ":" in crudo:
+                p_nombre, p_tipo = crudo.split(":", 1)
+                parametros.append({
+                    "nombre": p_nombre.strip()[:100],
+                    "tipo_dato": (p_tipo.strip() or "str")[:50] or "str",
+                })
+            else:
+                parametros.append({
+                    "nombre": crudo[:100],
+                    "tipo_dato": "str",
+                })
+        retorno = (coincidencia.group("retorno") or "").strip() or None
+        return {
+            "nombre": nombre[:150],
+            "tipo_retorno": (retorno[:50] if retorno else None),
+            "visibilidad": visibilidad,
+            "es_estatico": False,
+            "orden": orden,
+            "parametros": parametros,
+        }
+    # Sin paréntesis: guardar el nombre tal cual (primera palabra si hay espacio)
+    nombre = cuerpo.split()[0] if cuerpo.split() else ""
+    if not nombre:
+        return None
+    return {
+        "nombre": nombre[:150],
+        "tipo_retorno": None,
+        "visibilidad": visibilidad,
+        "es_estatico": False,
+        "orden": orden,
+        "parametros": [],
+    }
 
 
 class VisionService:
@@ -107,7 +237,8 @@ class VisionService:
         """
         Ejecuta el pipeline completo: detección local + reconstrucción y,
         si el detector local no encontró clases, respaldo con el modelo
-        de visión LLM (Groq/Gemini según claves del .env).
+        de visión LLM (OpenAI-compat/ModelScope, Groq o Gemini según
+        claves del .env).
         """
         if not imagen_bytes:
             raise BadRequestError("La imagen está vacía")
@@ -208,7 +339,7 @@ class VisionService:
         )
 
     # ------------------------------------------------------------------
-    # v4: respaldo con el modelo de visión LLM (Groq → Gemini)
+    # v4: respaldo con el modelo de visión LLM (OpenAI-compat → Groq → Gemini)
     # ------------------------------------------------------------------
     async def _reconocer_con_llm(
         self,
@@ -220,9 +351,9 @@ class VisionService:
         Analiza la imagen con el LLM de visión y normaliza el JSON al
         formato del diagrama reconstruido.
 
-        v4.4: devuelve None si no hay claves de visión, si el modelo falla
-        o si no encontró clases — pero ANTES apila en `errores` la CAUSA
-        REAL de cada intento (el detalle del IAIndisponibleError de
+        v4.4: devuelve None si no hay proveedor de visión, si el modelo
+        falla o si no encontró clases — pero ANTES apila en `errores` la
+        CAUSA REAL de cada intento (el detalle del IAIndisponibleError de
         app/ia/vision_ia.py: qué proveedores se probaron, qué modelos
         aceptan imágenes y qué variable del .env falta). El llamador
         incluye esas cadenas en `advertencias` de la respuesta HTTP.
@@ -281,44 +412,69 @@ class VisionService:
             indice_ids[str(clase.get("id") or "").strip()] = id_local
             indice_ids[nombre.casefold()] = id_local
 
+            # v4.6: atributos como dicts O como strings simples
+            # ("dia: str", "- disponible: bool = true").
             atributos: list[dict[str, Any]] = []
             for j, a in enumerate(clase.get("atributos") or []):
-                if not isinstance(a, dict):
-                    continue
-                nombre_a = str(a.get("nombre") or "").strip()
-                if not nombre_a:
-                    continue
-                atributos.append({
-                    "nombre": nombre_a[:100],
-                    "tipo_dato": (str(a.get("tipo_dato") or "str").strip() or "str")[:50],
-                    "visibilidad": _visibilidad_uml(a.get("visibilidad")),
-                    "es_estatico": bool(a.get("es_estatico")),
-                    "valor_defecto": (
-                        str(a.get("valor_defecto"))[:100]
-                        if a.get("valor_defecto") not in (None, "")
-                        else None
-                    ),
-                    "orden": j,
-                })
+                if isinstance(a, dict):
+                    nombre_a = str(a.get("nombre") or "").strip()
+                    if not nombre_a:
+                        continue
+                    atributos.append({
+                        "nombre": nombre_a[:100],
+                        "tipo_dato": (str(a.get("tipo_dato") or "str").strip() or "str")[:50],
+                        "visibilidad": _visibilidad_uml(a.get("visibilidad")),
+                        "es_estatico": bool(a.get("es_estatico")),
+                        "valor_defecto": (
+                            str(a.get("valor_defecto"))[:100]
+                            if a.get("valor_defecto") not in (None, "")
+                            else None
+                        ),
+                        "orden": j,
+                    })
+                elif isinstance(a, str):
+                    parseado = _atributo_desde_string(a, orden=j)
+                    if parseado is not None:
+                        atributos.append(parseado)
 
+            # v4.6: operaciones como dicts O strings; se acepta la clave
+            # "metodos" además de "operaciones" (ambas aparecen según el
+            # modelo que responda).
+            operaciones_brutas = (
+                clase.get("operaciones") or clase.get("metodos") or []
+            )
             operaciones: list[dict[str, Any]] = []
-            for j, o in enumerate(clase.get("operaciones") or []):
-                if not isinstance(o, dict):
-                    continue
-                nombre_o = str(o.get("nombre") or "").strip()
-                if not nombre_o:
-                    continue
-                operaciones.append({
-                    "nombre": nombre_o[:150],
-                    "tipo_retorno": (
-                        str(o.get("tipo_retorno") or o.get("tipo_dato") or "").strip()[:50]
-                        or None
-                    ),
-                    "visibilidad": _visibilidad_uml(o.get("visibilidad") or "+"),
-                    "es_estatico": bool(o.get("es_estatico")),
-                    "orden": j,
-                    "parametros": [],
-                })
+            for j, o in enumerate(operaciones_brutas):
+                if isinstance(o, dict):
+                    nombre_o = str(o.get("nombre") or "").strip()
+                    if not nombre_o:
+                        continue
+                    parametros = o.get("parametros")
+                    parametros_limpios: list[dict[str, Any]] = []
+                    if isinstance(parametros, list):
+                        for p in parametros:
+                            if isinstance(p, dict) and str(p.get("nombre") or "").strip():
+                                parametros_limpios.append({
+                                    "nombre": str(p["nombre"]).strip()[:100],
+                                    "tipo_dato": (
+                                        str(p.get("tipo_dato") or "str").strip() or "str"
+                                    )[:50],
+                                })
+                    operaciones.append({
+                        "nombre": nombre_o[:150],
+                        "tipo_retorno": (
+                            str(o.get("tipo_retorno") or o.get("tipo_dato") or "").strip()[:50]
+                            or None
+                        ),
+                        "visibilidad": _visibilidad_uml(o.get("visibilidad") or "+"),
+                        "es_estatico": bool(o.get("es_estatico")),
+                        "orden": j,
+                        "parametros": parametros_limpios,
+                    })
+                elif isinstance(o, str):
+                    parseado = _operacion_desde_string(o, orden=j)
+                    if parseado is not None:
+                        operaciones.append(parseado)
 
             clases.append({
                 "id": id_local,
