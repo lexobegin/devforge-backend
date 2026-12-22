@@ -141,7 +141,7 @@ class Settings(BaseSettings):
     # y ya no lista modelos de visión estables → el default es VACÍO y el
     # módulo vision_ia AUTO-DESCUBRE un modelo multimodal con GET /models.
     # Definirlo aquí FUERZA ese modelo concreto.
-    GROQ_MODEL_VISION: str = ""
+    GROQ_MODEL_VISION: str = "openai/gpt-oss-20b"
     GEMINI_MODEL_VISION: str = "gemini-2.0-flash"
 
     # Whisper en la nube (Groq) para transcripción de voz (v4.2). Si
